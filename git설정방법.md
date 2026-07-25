@@ -1,5 +1,8 @@
 # VS-CODE 깃허브 저장소 연동 방법
 
+<img width="100%"  alt="image" src="https://github.com/user-attachments/assets/d6378018-26b2-44cb-977e-cb4bd98254f3" />
+
+
 1. Git 저장소 초기화  
 git init
 
