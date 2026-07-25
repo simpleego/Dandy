@@ -1,0 +1,70 @@
+body {
+  font-family: 'Malgun Gothic', sans-serif;
+  max-width: 500px;
+  margin: 50px auto;
+  padding: 20px;
+  background: #f5f5f5;
+}
+.container {
+  background: white;
+  border-radius: 12px;
+  padding: 30px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+h1 { color: #333; text-align: center; }
+.header {
+  text-align: center;
+}
+.character-img {
+  width: 150px;
+  height: 150px;
+  object-fit: cover;
+  border-radius: 50%;
+  margin-bottom: 10px;
+  box-shadow: 0 3px 8px rgba(0,0,0,0.12);
+}
+.btn-group {
+  display: flex;
+  gap: 10px;
+  margin: 20px 0;
+}
+button {
+  flex: 1;
+  padding: 15px;
+  border: none;
+  border-radius: 8px;
+  font-size: 16px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+#listenBtn {
+  background: #4a90e2;
+  color: white;
+}
+#listenBtn.listening {
+  background: #e74c3c;
+}
+#speakBtn {
+  background: #27ae60;
+  color: white;
+}
+#status {
+  text-align: center;
+  margin: 15px 0;
+  font-weight: bold;
+}
+#output {
+  min-height: 100px;
+  padding: 15px;
+  background: #f9f9f9;
+  border-radius: 8px;
+  margin-top: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.voice-select {
+  margin: 15px 0;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px solid #ddd;
+}
