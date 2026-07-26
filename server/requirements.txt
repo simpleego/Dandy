@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+python-multipart
+torch
+transformers==4.42.4
+accelerate
+TTS
+torchcodec

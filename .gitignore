@@ -1,0 +1,5 @@
+server/venv/
+server/tmp/*
+!server/tmp/.gitkeep
+__pycache__/
+*.pyc

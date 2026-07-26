@@ -1,134 +1,155 @@
-// Web Speech API 객체 초기화
-let recognition = null;
-let isListening = false;
-let synthesis = window.speechSynthesis;
-let currentUtterance = null;
+// 로컬 STT/TTS 서버 (server/main.py, uvicorn main:app --port 8000)
+const SERVER_URL = 'http://localhost:8000';
 
-// DOM 요소
+let isRecording = false;
+let audioContext = null;
+let mediaStream = null;
+let scriptNode = null;
+let recordedChunks = [];
+
 const listenBtn = document.getElementById('listenBtn');
 const speakBtn = document.getElementById('speakBtn');
 const statusEl = document.getElementById('status');
 const outputEl = document.getElementById('output');
-const voiceSelect = document.getElementById('voiceSelect');
 
-// 음성 인식 초기화
-function initRecognition() {
-  if (!('SpeechRecognition' in window) && !('webkitSpeechRecognition' in window)) {
-    statusEl.textContent = '이 브라우저는 음성 인식을 지원하지 않습니다.';
-    statusEl.style.color = 'red';
-    return false;
-  }
+speakBtn.disabled = true;
 
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  recognition = new SpeechRecognition();
-  recognition.lang = 'ko-KR';
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-
-  recognition.onstart = function() {
-    isListening = true;
-    listenBtn.classList.add('listening');
-    statusEl.textContent = ' listening... 말하세요';
-    statusEl.style.color = '#e74c3c';
-  };
-
-  recognition.onend = function() {
-    isListening = false;
-    listenBtn.classList.remove('listening');
-    statusEl.textContent = ' 대기 중';
-    statusEl.style.color = '#333';
-  };
-
-  recognition.onresult = function(event) {
-    const transcript = event.results[0][0].transcript;
-    outputEl.textContent = transcript;
-    statusEl.textContent = ' 인식 완료';
-    statusEl.style.color = '#27ae60';
-    speakBtn.disabled = false;
-  };
-
-  return true;
+function setStatus(text, color) {
+  statusEl.textContent = text;
+  statusEl.style.color = color || '#333';
 }
 
-// 음성 입력 시작/중지
-listenBtn.addEventListener('click', function() {
-  if (!recognition) {
-    if (initRecognition()) {
-      recognition.start();
-    }
-    return;
+// 녹음된 float32 PCM을 16bit WAV로 인코딩 (서버가 FFmpeg 없이 바로 읽을 수 있도록)
+function encodeWav(chunks, sampleRate) {
+  const length = chunks.reduce((sum, c) => sum + c.length, 0);
+  const merged = new Float32Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
   }
 
-  if (isListening) {
-    recognition.stop();
+  const buffer = new ArrayBuffer(44 + merged.length * 2);
+  const view = new DataView(buffer);
+
+  const writeString = (pos, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + merged.length * 2, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeString(36, 'data');
+  view.setUint32(40, merged.length * 2, true);
+
+  let pos = 44;
+  for (let i = 0; i < merged.length; i++, pos += 2) {
+    const s = Math.max(-1, Math.min(1, merged[i]));
+    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+async function startRecording() {
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  const source = audioContext.createMediaStreamSource(mediaStream);
+  scriptNode = audioContext.createScriptProcessor(4096, 1, 1);
+  recordedChunks = [];
+
+  scriptNode.onaudioprocess = (e) => {
+    recordedChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  };
+
+  source.connect(scriptNode);
+  scriptNode.connect(audioContext.destination);
+
+  isRecording = true;
+  listenBtn.classList.add('listening');
+  setStatus('듣고 있어요... 말씀해주세요', '#e74c3c');
+}
+
+async function stopRecordingAndTranscribe() {
+  isRecording = false;
+  listenBtn.classList.remove('listening');
+  scriptNode.disconnect();
+  mediaStream.getTracks().forEach((t) => t.stop());
+
+  const sampleRate = audioContext.sampleRate;
+  const wavBlob = encodeWav(recordedChunks, sampleRate);
+  await audioContext.close();
+
+  setStatus('인식 중...', '#4a90e2');
+
+  const formData = new FormData();
+  formData.append('audio', wavBlob, 'recording.wav');
+
+  try {
+    const res = await fetch(`${SERVER_URL}/api/stt`, { method: 'POST', body: formData });
+    if (!res.ok) throw new Error(`STT 서버 오류 (${res.status})`);
+    const data = await res.json();
+    outputEl.textContent = data.text || '(인식된 텍스트 없음)';
+    setStatus('인식 완료', '#27ae60');
+    speakBtn.disabled = false;
+  } catch (err) {
+    setStatus('STT 서버에 연결할 수 없습니다', 'red');
+    console.error(err);
+  }
+}
+
+listenBtn.addEventListener('click', async () => {
+  if (!isRecording) {
+    try {
+      await startRecording();
+    } catch (err) {
+      setStatus('마이크 접근이 거부되었습니다', 'red');
+      console.error(err);
+    }
   } else {
-    recognition.start();
+    stopRecordingAndTranscribe();
   }
 });
 
-// 음성 출력
-speakBtn.addEventListener('click', function() {
+speakBtn.addEventListener('click', async () => {
   const text = outputEl.textContent.trim();
   if (!text) {
     alert('인식된 텍스트가 없습니다.');
     return;
   }
 
-  if (synthesis.speaking) {
-    synthesis.cancel();
-  }
-
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = 'ko-KR';
-  utter.rate = 1.0;
-
-  // 선택된 음성 적용
-  const selectedVoice = voiceSelect.value;
-  if (selectedVoice) {
-    const voices = synthesis.getVoices();
-    const voice = voices.find(v => v.name === selectedVoice || v.name.includes(selectedVoice));
-    if (voice) utter.voice = voice;
-  }
-
-  utter.onend = function() {
-    speakBtn.disabled = false;
-    statusEl.textContent = ' 재생 완료';
-    statusEl.style.color = '#333';
-  };
-
   speakBtn.disabled = true;
-  statusEl.textContent = ' 재생 중...';
-  statusEl.style.color = '#27ae60';
-  synthesis.speak(utter);
+  setStatus('댄디 목소리 생성 중...', '#4a90e2');
+
+  const formData = new FormData();
+  formData.append('text', text);
+
+  try {
+    const res = await fetch(`${SERVER_URL}/api/tts`, { method: 'POST', body: formData });
+    if (!res.ok) throw new Error(`TTS 서버 오류 (${res.status})`);
+    const blob = await res.blob();
+    const audioUrl = URL.createObjectURL(blob);
+    const audio = new Audio(audioUrl);
+
+    audio.onended = () => {
+      speakBtn.disabled = false;
+      setStatus('재생 완료', '#333');
+      URL.revokeObjectURL(audioUrl);
+    };
+
+    setStatus('재생 중...', '#27ae60');
+    audio.play();
+  } catch (err) {
+    speakBtn.disabled = false;
+    setStatus('TTS 서버에 연결할 수 없습니다', 'red');
+    console.error(err);
+  }
 });
-
-// 음성 목록 로드 (출력용)
-function loadVoices() {
-  const voices = synthesis.getVoices();
-  voiceSelect.innerHTML = '';
-
-  // 한국어 음성 우선
-  const koVoices = voices.filter(v => v.lang.startsWith('ko'));
-  const voicesToShow = koVoices.length > 0 ? koVoices : voices;
-
-  voicesToShow.forEach(voice => {
-    const option = document.createElement('option');
-    option.value = voice.name;
-    option.textContent = `${voice.name} (${voice.lang})`;
-    voiceSelect.appendChild(option);
-  });
-}
-
-// 음성 로드 완료 시 목록 갱신
-synthesis.getVoices().forEach(voice => {
-  const option = document.createElement('option');
-  option.value = voice.name;
-  option.textContent = `${voice.name} (${voice.lang})`;
-  voiceSelect.appendChild(option);
-});
-
-// 음성 변경 시 목록 갱신
-synthesis.onvoiceschanged = loadVoices;
-
-// 초기화
-initRecognition();
